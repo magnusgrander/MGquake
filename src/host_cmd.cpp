@@ -1,0 +1,1813 @@
+
+
+#include "quakedef.h"
+#include "gl_quake.h"
+
+extern cvar_t	pausable;
+
+int	current_skill;
+
+void Mod_Print (void);
+
+/*
+==================
+Host_Quit_f
+==================
+*/
+
+void Menu_MainExitQuake (void);
+
+void Host_Quit_f (void)
+{
+	// the confirmation box waits for a key press. Before any key has gone down
+	// (+quit on the command line, quit in a startup script) nobody can answer it,
+	// so those quit straight away.
+	if (key_dest != key_console && cls.state != ca_dedicated && key_input_seen)
+	{
+		Menu_MainExitQuake ();
+		return;
+	}
+
+	CL_Disconnect ();
+	Host_ShutdownServer(false);		
+
+	Sys_Quit ();
+}
+
+
+/*
+==================
+Host_Status_f
+==================
+*/
+void Host_Status_f (void)
+{
+	client_t	*client;
+	int			seconds;
+	int			minutes;
+	int			hours = 0;
+	int			j;
+	void		(*print) (char *fmt, ...);
+	
+	if (cmd_source == src_command)
+	{
+		if (!sv.active)
+		{
+			Cmd_ForwardToServer ();
+			return;
+		}
+		print = Con_Printf;
+	}
+	else
+		print = SV_ClientPrintf;
+
+	print ("host:    %s\n", Cvar_VariableString ("hostname"));
+	print ("version: %4.2f\n", VERSION);
+	if (tcpipAvailable)
+		print ("tcp/ip:  %s\n", my_tcpip_address);
+	if (ipxAvailable)
+		print ("ipx:     %s\n", my_ipx_address);
+	print ("map:     %s\n", sv.name);
+	print ("players: %i active (%i max)\n\n", net_activeconnections, svs.maxclients);
+	for (j=0, client = svs.clients ; j<svs.maxclients ; j++, client++)
+	{
+		if (!client->active)
+			continue;
+		seconds = (int)(net_time - client->netconnection->connecttime);
+		minutes = seconds / 60;
+		if (minutes)
+		{
+			seconds -= (minutes * 60);
+			hours = minutes / 60;
+			if (hours)
+				minutes -= (hours * 60);
+		}
+		else
+			hours = 0;
+		print ("#%-2u %-16.16s  %3i  %2i:%02i:%02i\n", j+1, client->name, (int)client->edict->v.frags, hours, minutes, seconds);
+		print ("   %s\n", client->netconnection->address);
+	}
+}
+
+
+/*
+==================
+Host_God_f
+
+Sets client to godmode
+==================
+*/
+void Host_God_f (void)
+{
+	if (cmd_source == src_command)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+
+	if (pr_global_struct->deathmatch && !host_client->privileged)
+		return;
+
+	sv_player->v.flags = (int)sv_player->v.flags ^ FL_GODMODE;
+	if (!((int)sv_player->v.flags & FL_GODMODE) )
+		SV_ClientPrintf ("godmode OFF\n");
+	else
+		SV_ClientPrintf ("godmode ON\n");
+}
+
+void Host_Notarget_f (void)
+{
+	if (cmd_source == src_command)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+
+	if (pr_global_struct->deathmatch && !host_client->privileged)
+		return;
+
+	sv_player->v.flags = (int)sv_player->v.flags ^ FL_NOTARGET;
+	if (!((int)sv_player->v.flags & FL_NOTARGET) )
+		SV_ClientPrintf ("notarget OFF\n");
+	else
+		SV_ClientPrintf ("notarget ON\n");
+}
+
+bool noclip_anglehack;
+
+void Host_Noclip_f (void)
+{
+	if (cmd_source == src_command)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+
+	if (pr_global_struct->deathmatch && !host_client->privileged)
+		return;
+
+	if (sv_player->v.movetype != MOVETYPE_NOCLIP)
+	{
+		noclip_anglehack = true;
+		sv_player->v.movetype = MOVETYPE_NOCLIP;
+		SV_ClientPrintf ("noclip ON\n");
+	}
+	else
+	{
+		noclip_anglehack = false;
+		sv_player->v.movetype = MOVETYPE_WALK;
+		SV_ClientPrintf ("noclip OFF\n");
+	}
+}
+
+/*
+==================
+Host_Fly_f
+
+Sets client to flymode
+==================
+*/
+void Host_Fly_f (void)
+{
+	if (cmd_source == src_command)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+
+	if (pr_global_struct->deathmatch && !host_client->privileged)
+		return;
+
+	if (sv_player->v.movetype != MOVETYPE_FLY)
+	{
+		sv_player->v.movetype = MOVETYPE_FLY;
+		SV_ClientPrintf ("flymode ON\n");
+	}
+	else
+	{
+		sv_player->v.movetype = MOVETYPE_WALK;
+		SV_ClientPrintf ("flymode OFF\n");
+	}
+}
+
+
+/*
+==================
+Host_Ping_f
+
+==================
+*/
+void Host_Ping_f (void)
+{
+	int		i, j;
+	float	total;
+	client_t	*client;
+	
+	if (cmd_source == src_command)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+
+	SV_ClientPrintf ("Client ping times:\n");
+	for (i=0, client = svs.clients ; i<svs.maxclients ; i++, client++)
+	{
+		if (!client->active)
+			continue;
+		total = 0;
+		for (j=0 ; j<NUM_PING_TIMES ; j++)
+			total+=client->ping_times[j];
+		total /= NUM_PING_TIMES;
+		SV_ClientPrintf ("%4i %s\n", (int)(total*1000), client->name);
+	}
+}
+
+/*
+===============================================================================
+
+SERVER TRANSITIONS
+
+===============================================================================
+*/
+
+
+/*
+======================
+Host_Map_f
+
+handle a 
+map <servername>
+command from the console.  Active clients are kicked off.
+======================
+*/
+void Host_Map_f (void)
+{
+	int		i;
+	char	name[MAX_QPATH];
+
+	if (cmd_source != src_command)
+		return;
+
+	cls.demonum = -1;		// stop demo loop in case this fails
+
+	CL_Disconnect ();
+	Host_ShutdownServer(false);		
+
+	key_dest = key_game;			// remove console or menu
+	SCR_BeginLoadingPlaque ();
+
+	cls.mapstring[0] = 0;
+	for (i=0 ; i<Cmd_Argc() ; i++)
+	{
+		strcat (cls.mapstring, Cmd_Argv(i));
+		strcat (cls.mapstring, " ");
+	}
+	strcat (cls.mapstring, "\n");
+
+	svs.serverflags = 0;			// haven't completed an episode yet
+	strcpy (name, Cmd_Argv(1));
+#ifdef QUAKE2
+	SV_SpawnServer (name, NULL);
+#else
+	SV_SpawnServer (name);
+#endif
+	if (!sv.active)
+		return;
+	
+	if (cls.state != ca_dedicated)
+	{
+		strcpy (cls.spawnparms, "");
+
+		for (i=2 ; i<Cmd_Argc() ; i++)
+		{
+			strcat (cls.spawnparms, Cmd_Argv(i));
+			strcat (cls.spawnparms, " ");
+		}
+		
+		Cmd_ExecuteString ("connect local", src_command);
+	}	
+}
+
+/*
+==================
+Host_Changelevel_f
+
+Goes to a new map, taking all clients along
+==================
+*/
+void Host_Changelevel_f (void)
+{
+	char	level[MAX_QPATH];
+
+	if (Cmd_Argc() != 2)
+	{
+		Con_Printf ("changelevel <levelname> : continue game on a new level\n");
+		return;
+	}
+
+	if (!sv.active || cls.demoplayback)
+	{
+		Con_Printf ("Only the server may changelevel\n");
+		return;
+	}
+
+	SV_SaveSpawnparms ();
+	strcpy (level, Cmd_Argv(1));
+	SV_SpawnServer (level);
+}
+
+
+/*
+==================
+Host_Restart_f
+
+Restarts the current server for a dead player
+==================
+*/
+void Host_Restart_f (void)
+{
+	char	mapname[MAX_QPATH];
+#ifdef QUAKE2
+	char	startspot[MAX_QPATH];
+#endif
+
+	if (cls.demoplayback || !sv.active)
+		return;
+
+	if (cmd_source != src_command)
+		return;
+	strcpy (mapname, sv.name);	// must copy out, because it gets cleared
+								// in sv_spawnserver
+#ifdef QUAKE2
+	strcpy(startspot, sv.startspot);
+	SV_SpawnServer (mapname, startspot);
+#else
+	SV_SpawnServer (mapname);
+#endif
+}
+
+/*
+==================
+Host_Reconnect_f
+
+This command causes the client to wait for the signon messages again.
+This is sent just before a server changes levels
+==================
+*/
+void Host_Reconnect_f (void)
+{
+	SCR_BeginLoadingPlaque ();
+	cls.signon = 0;		// need new connection messages
+}
+
+/*
+=====================
+Host_Connect_f
+
+User command to connect to server
+=====================
+*/
+void Host_Connect_f (void)
+{
+	char	name[MAX_QPATH];
+	
+	cls.demonum = -1;		// stop demo loop in case this fails
+	if (cls.demoplayback)
+	{
+		CL_StopPlayback ();
+		CL_Disconnect ();
+	}
+	strcpy (name, Cmd_Argv(1));
+	CL_EstablishConnection (name);
+	Host_Reconnect_f ();
+}
+
+
+/*
+===============================================================================
+
+LOAD / SAVE GAME
+
+===============================================================================
+*/
+
+extern cvar_t host_savedir;
+
+/*
+===============
+Host_SavegameComment
+
+Writes a SAVEGAME_COMMENT_LENGTH character comment describing the current
+===============
+*/
+void Host_SavegameComment (char *text)
+{
+	int		i;
+	char	kills[20];
+
+	// fill with spaces
+	for (i = 0; i < SAVEGAME_COMMENT_LENGTH; i++)
+		text[i] = ' ';
+
+	// copy in level name - it must stop before the kills field at offset 22, and a
+	// custom map's "message" can easily be longer than the 39-byte comment itself
+	i = strlen (cl.levelname);
+	if (i > 22) i = 22;
+	memcpy (text, cl.levelname, i);
+
+	// create the kills text
+	snprintf (kills, sizeof (kills), "kills:%3i/%3i", cl.stats[STAT_MONSTERS], cl.stats[STAT_TOTALMONSTERS]);
+
+	// copy it in - kills is always guaranteed to start at 22
+	memcpy (text + 22, kills, strlen (kills));
+
+	// convert space to _ to make stdio happy
+	for (i = 0; i < SAVEGAME_COMMENT_LENGTH; i++)
+		if (text[i] == ' ')
+			text[i] = '_';
+
+	// null terminate
+	text[SAVEGAME_COMMENT_LENGTH] = '\0';
+}
+
+
+/*
+===============
+Host_Savegame_f
+===============
+*/
+void SCR_Mapshot_f (char *shotname, bool report, bool overwrite);
+void Draw_InvalidateMapshot (void);
+void Menu_DirtySaveLoadMenu (void);
+
+// note - this is only intended to be called from the menus or from Host_Savegame_f,
+// where all the necessary validation and setup has already been performed!!!
+void Host_DoSavegame (char *savename)
+{
+	char	name[256];
+	FILE	*f;
+	int		i;
+	char	comment[SAVEGAME_COMMENT_LENGTH + 1];
+
+	for (i = 0; ; i++)
+	{
+		if (savename[i] == 0) break;
+
+		// check for invalid chars
+		if (savename[i] == '/' ||
+			savename[i] == '\\' ||
+			savename[i] == ':' ||
+			savename[i] == '*' ||
+			savename[i] == '?' ||
+			savename[i] == '"' ||
+			savename[i] == '<' ||
+			savename[i] == '>' ||
+			savename[i] == '|')
+		{
+			Con_Printf ("Invalid character: \"%c\" detected in save name\n", savename[i]);
+			return;
+		}
+	}
+
+	// make the save directory
+	COM_CheckContentDirectory (&host_savedir, true);
+
+	snprintf (name, sizeof (name), "%s/%s/%s", com_gamedir, host_savedir.string, savename);
+	COM_DefaultExtension (name, ".sav");
+
+	f = fopen (name, "w");
+
+	if (!f)
+	{
+		Con_Printf ("ERROR: couldn't open %s.\n", name);
+		return;
+	}
+	
+	fprintf (f, "%i\n", SAVEGAME_VERSION);
+	Host_SavegameComment (comment);
+	fprintf (f, "%s\n", comment);
+	for (i=0 ; i<NUM_SPAWN_PARMS ; i++)
+		fprintf (f, "%f\n", svs.clients->spawn_parms[i]);
+	fprintf (f, "%d\n", current_skill);
+	fprintf (f, "%s\n", sv.name);
+	fprintf (f, "%f\n",sv.time);
+
+	// write the light styles
+	for (i = 0; i < MAX_LIGHTSTYLES; i++)
+	{
+		if (sv.lightstyles[i])
+			fprintf (f, "%s\n", sv.lightstyles[i]);
+		else fprintf (f,"m\n");
+	}
+
+	ED_WriteGlobals (f);
+
+	for (i = 0; i < sv.num_edicts; i++)
+	{
+		ED_Write (f, EDICT_NUM(i));
+		fflush (f);
+	}
+
+	fclose (f);
+
+	Con_Printf ("Saved game to \"%s\"\n", savename);
+
+	// write a mapshot (invalidate the previous one as the image will have changed)
+	Draw_InvalidateMapshot ();
+	SCR_Mapshot_f (name, false, true);
+}
+
+
+void Host_Savegame_f (void)
+{
+	int i;
+
+	if (cmd_source != src_command) return;
+
+	if (!sv.active)
+	{
+		Con_Printf ("Not playing a local game.\n");
+		return;
+	}
+
+	if (cl.intermission)
+	{
+		Con_Printf ("Can't save in intermission.\n");
+		return;
+	}
+
+	if (svs.maxclients != 1)
+	{
+		Con_Printf ("Can't save multiplayer games.\n");
+		return;
+	}
+
+	if (Cmd_Argc() < 2)
+	{
+		Con_Printf ("save <savename> : save a game\n");
+		return;
+	}
+
+	if (strstr(Cmd_Argv(1), ".."))
+	{
+		Con_Printf ("Relative pathnames are not allowed.\n");
+		return;
+	}
+
+	for (i=0 ; i<svs.maxclients ; i++)
+	{
+		if (svs.clients[i].active && (svs.clients[i].edict->v.health <= 0) )
+		{
+			Con_Printf ("Can't savegame with a dead player\n");
+			return;
+		}
+	}
+
+	Host_DoSavegame (Cmd_Args ());
+
+	// this is only called from the command-line (or qc) now, so we must dirty the menus
+	Menu_DirtySaveLoadMenu ();
+}
+
+
+/*
+===============
+Host_Loadgame_f
+===============
+*/
+void Host_Loadgame_f (void)
+{
+	char	name[MAX_OSPATH];
+	FILE	*f;
+	char	mapname[MAX_QPATH];
+	float	time, tfloat;
+
+	// this is read one edict at a time and a mod entity (custom progs = many more
+	// fields, plus long strings) can be far bigger than id1's few hundred bytes, so
+	// it is static rather than a 32K stack buffer, and the "Loadgame buffer overflow"
+	// check below still catches anything pathological
+	static char	str[1024*1024];
+	char	*start;
+	int		i, r;
+	edict_t	*ent;
+	int		entnum;
+	int		version;
+	float			spawn_parms[NUM_SPAWN_PARMS];
+
+	if (cmd_source != src_command)
+		return;
+
+	if (Cmd_Argc() < 2)
+	{
+		Con_Printf ("load <savename> : load a game\n");
+		return;
+	}
+
+	char *loadname = Cmd_Args ();
+
+	for (i = 0; ; i++)
+	{
+		if (loadname[i] == 0) break;
+
+		// check for invalid chars
+		if (loadname[i] == '/' ||
+			loadname[i] == '\\' ||
+			loadname[i] == ':' ||
+			loadname[i] == '*' ||
+			loadname[i] == '?' ||
+			loadname[i] == '"' ||
+			loadname[i] == '<' ||
+			loadname[i] == '>' ||
+			loadname[i] == '|')
+		{
+			Con_Printf ("Invalid character: \"%c\" detected in load name\n", loadname[i]);
+			return;
+		}
+	}
+
+	cls.demonum = -1;		// stop demo loop in case this fails
+
+	// make the save directory
+	COM_CheckContentDirectory (&host_savedir, true);
+
+	snprintf (name, sizeof (name), "%s/%s/%s", com_gamedir, host_savedir.string, loadname);
+	COM_DefaultExtension (name, ".sav");
+
+// we can't call SCR_BeginLoadingPlaque, because too much stack space has
+// been used.  The menu calls it before stuffing loadgame command
+//	SCR_BeginLoadingPlaque ();
+
+	Con_Printf ("Loading game from \"%s\"...\n", loadname);
+	f = fopen (name, "r");
+	if (!f)
+	{
+		Con_Printf ("ERROR: couldn't open.\n");
+		return;
+	}
+
+	fscanf (f, "%i\n", &version);
+	if (version != SAVEGAME_VERSION)
+	{
+		fclose (f);
+		Con_Printf ("Savegame is version %i, not %i\n", version, SAVEGAME_VERSION);
+		return;
+	}
+	fscanf (f, "%s\n", str);
+	for (i=0 ; i<NUM_SPAWN_PARMS ; i++)
+		fscanf (f, "%f\n", &spawn_parms[i]);
+// this silliness is so we can load 1.06 save files, which have float skill values
+	fscanf (f, "%f\n", &tfloat);
+	current_skill = (int)(tfloat + 0.1);
+	Cvar_Set ("skill", (float)current_skill);
+
+	// ensure these aren't silly
+	Cvar_Set ("deathmatch", 0.0f);
+	Cvar_Set ("coop", 0.0f);
+	Cvar_Set ("teamplay", 0.0f);
+
+	fscanf (f, "%63s\n",mapname);		// mapname is MAX_QPATH: a long custom map name used to smash the stack here
+	fscanf (f, "%f\n",&time);
+
+	CL_Disconnect_f ();
+
+	SV_SpawnServer (mapname);
+
+	if (!sv.active)
+	{
+		Con_Printf ("Couldn't load map\n");
+		return;
+	}
+
+	sv.paused = true;		// pause until all clients connect
+	sv.loadgame = true;
+
+	// load the light styles
+	for (i=0 ; i<MAX_LIGHTSTYLES ; i++)
+	{
+		fscanf (f, "%s\n", str);
+		sv.lightstyles[i] = (char *) Heap_TagAlloc (TAG_LIGHTSTYLES, strlen(str)+1);
+		strcpy (sv.lightstyles[i], str);
+	}
+
+	// savegames written before the string space fix have lost their strings; the map
+	// has just been spawned again, so keep what each edict (and the globals) held
+	// before the savegame overwrites it to put them back (see ED_RestoreLostStrings)
+	int		spawned_edicts = sv.num_edicts;
+	int		fieldsize = progs->entityfields * 4;
+	byte	*spawned = (byte *) malloc (fieldsize + progs->numglobals * 4);
+	bool	lost_strings = false;
+	int		restored = 0;
+
+	if (!spawned) Sys_Error ("Host_Loadgame_f: out of memory");
+	memcpy (spawned + fieldsize, pr_globals, progs->numglobals * 4);
+
+	// load the edicts out of the savegame file
+	entnum = -1;		// -1 is the globals
+	while (!feof(f))
+	{
+		for (i=0 ; i<sizeof(str)-1 ; i++)
+		{
+			r = fgetc (f);
+			if (r == EOF || !r)
+				break;
+			str[i] = r;
+			if (r == '}')
+			{
+				i++;
+				break;
+			}
+		}
+		if (i == sizeof(str)-1)
+			Sys_Error ("Loadgame buffer overflow");
+		str[i] = 0;
+		start = str;
+		start = COM_Parse(str);
+		if (!com_token[0])
+			break;		// end of file
+		if (strcmp(com_token,"{"))
+			Sys_Error ("First token isn't a brace");
+
+		if (entnum == -1)
+		{
+			// parse the global vars
+			ED_ParseGlobals (start);
+
+			// mapname is never empty in a savegame that kept its strings
+			lost_strings = !pr_strings[pr_global_struct->mapname];
+
+			if (lost_strings)
+				restored += ED_RestoreLostGlobalStrings (spawned + fieldsize);
+		}
+		else
+		{
+			// the savegame can hold more edicts than the map's entity lump needs, and
+			// sv.edicts is a fixed-size array (see SV_SpawnServer), so check before we
+			// write past the end of it
+			if (entnum >= sv.max_edicts)
+				Sys_Error ("Loading game: %i is an invalid edict number", entnum);
+
+			// parse an edict
+			ent = EDICT_NUM(entnum);
+
+			bool	was_spawned = (entnum < spawned_edicts && !ent->free);
+
+			memcpy (spawned, &ent->v, fieldsize);
+			memset (&ent->v, 0, progs->entityfields * 4);
+			ent->free = false;
+			ED_ParseEdict (start, ent);
+
+			if (lost_strings && !ent->free)
+				restored += ED_RestoreLostStrings (ent, was_spawned ? spawned : NULL);
+
+			// link it into the bsp tree
+			if (!ent->free)
+				SV_LinkEdict (ent, false);
+		}
+
+		entnum++;
+	}
+	
+	sv.num_edicts = entnum;
+	sv.time = time;
+
+	fclose (f);
+	free (spawned);
+
+	if (lost_strings)
+		Con_Printf ("This savegame was written without its strings: %i put back from the map.\nSave it again to repair it for good.\n", restored);
+
+	for (i=0 ; i<NUM_SPAWN_PARMS ; i++)
+		svs.clients->spawn_parms[i] = spawn_parms[i];
+
+	if (cls.state != ca_dedicated)
+	{
+		CL_EstablishConnection ("local");
+		Host_Reconnect_f ();
+	}
+}
+
+//============================================================================
+
+/*
+======================
+Host_Name_f
+======================
+*/
+void Host_Name_f (void)
+{
+	char	*newName;
+
+	if (Cmd_Argc () == 1)
+	{
+		Con_Printf ("\"name\" is \"%s\"\n", cl_name.string);
+		return;
+	}
+	if (Cmd_Argc () == 2)
+		newName = Cmd_Argv(1);	
+	else
+		newName = Cmd_Args();
+	newName[15] = 0;
+
+	if (cmd_source == src_command)
+	{
+		if (Q_strcmp(cl_name.string, newName) == 0)
+			return;
+
+		// set
+		Cvar_Set ("_cl_name", newName);
+
+		if (cls.state == ca_connected)
+			Cmd_ForwardToServer ();
+
+		return;
+	}
+
+	if (host_client->name[0] && strcmp(host_client->name, "unconnected") )
+		if (Q_strcmp(host_client->name, newName) != 0)
+			Con_Printf ("%s renamed to %s\n", host_client->name, newName);
+	Q_strcpy (host_client->name, newName);
+	host_client->edict->v.netname = PR_SetString (host_client->name);
+	
+// send notification to all clients
+	
+	MSG_WriteByte (&sv.reliable_datagram, svc_updatename);
+	MSG_WriteByte (&sv.reliable_datagram, host_client - svs.clients);
+	MSG_WriteString (&sv.reliable_datagram, host_client->name);
+}
+
+	
+void Host_Version_f (void)
+{
+	Con_Printf ("Version %4.2f\n", VERSION);
+	Con_Printf ("Exe: "__TIME__" "__DATE__"\n");
+}
+
+#ifdef IDGODS
+void Host_Please_f (void)
+{
+	client_t *cl;
+	int			j;
+	
+	if (cmd_source != src_command)
+		return;
+
+	if ((Cmd_Argc () == 3) && Q_strcmp(Cmd_Argv(1), "#") == 0)
+	{
+		j = Q_atof(Cmd_Argv(2)) - 1;
+		if (j < 0 || j >= svs.maxclients)
+			return;
+		if (!svs.clients[j].active)
+			return;
+		cl = &svs.clients[j];
+		if (cl->privileged)
+		{
+			cl->privileged = false;
+			cl->edict->v.flags = (int)cl->edict->v.flags & ~(FL_GODMODE|FL_NOTARGET);
+			cl->edict->v.movetype = MOVETYPE_WALK;
+			noclip_anglehack = false;
+		}
+		else
+			cl->privileged = true;
+	}
+
+	if (Cmd_Argc () != 2)
+		return;
+
+	for (j=0, cl = svs.clients ; j<svs.maxclients ; j++, cl++)
+	{
+		if (!cl->active)
+			continue;
+		if (Q_strcasecmp(cl->name, Cmd_Argv(1)) == 0)
+		{
+			if (cl->privileged)
+			{
+				cl->privileged = false;
+				cl->edict->v.flags = (int)cl->edict->v.flags & ~(FL_GODMODE|FL_NOTARGET);
+				cl->edict->v.movetype = MOVETYPE_WALK;
+				noclip_anglehack = false;
+			}
+			else
+				cl->privileged = true;
+			break;
+		}
+	}
+}
+#endif
+
+
+void Host_Say(bool teamonly)
+{
+	client_t *client;
+	client_t *save;
+	int		j;
+	char	*p;
+	char	text[64];
+	bool	fromServer = false;
+
+	if (cmd_source == src_command)
+	{
+		if (cls.state == ca_dedicated)
+		{
+			fromServer = true;
+			teamonly = false;
+		}
+		else
+		{
+			Cmd_ForwardToServer ();
+			return;
+		}
+	}
+
+	if (Cmd_Argc () < 2)
+		return;
+
+	save = host_client;
+
+	p = Cmd_Args();
+// remove quotes if present
+	if (*p == '"')
+	{
+		p++;
+		p[Q_strlen(p)-1] = 0;
+	}
+
+// turn on color set 1
+	if (!fromServer)
+		sprintf (text, "%c%s: ", 1, save->name);
+	else
+		sprintf (text, "%c<%s> ", 1, hostname.string);
+
+	j = sizeof(text) - 2 - Q_strlen(text);  // -2 for /n and null terminator
+	if (Q_strlen(p) > j)
+		p[j] = 0;
+
+	strcat (text, p);
+	strcat (text, "\n");
+
+	for (j = 0, client = svs.clients; j < svs.maxclients; j++, client++)
+	{
+		if (!client || !client->active || !client->spawned)
+			continue;
+		if (teamplay.value && teamonly && client->edict->v.team != save->edict->v.team)
+			continue;
+		host_client = client;
+		SV_ClientPrintf("%s", text);
+	}
+	host_client = save;
+
+	Sys_Printf("%s", &text[1]);
+}
+
+
+void Host_Say_f(void)
+{
+	Host_Say(false);
+}
+
+
+void Host_Say_Team_f(void)
+{
+	Host_Say(true);
+}
+
+
+void Host_Tell_f(void)
+{
+	client_t *client;
+	client_t *save;
+	int		j;
+	char	*p;
+	char	text[64];
+
+	if (cmd_source == src_command)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+
+	if (Cmd_Argc () < 3)
+		return;
+
+	Q_strcpy(text, host_client->name);
+	Q_strcat(text, ": ");
+
+	p = Cmd_Args();
+
+// remove quotes if present
+	if (*p == '"')
+	{
+		p++;
+		p[Q_strlen(p)-1] = 0;
+	}
+
+// check length & truncate if necessary
+	j = sizeof(text) - 2 - Q_strlen(text);  // -2 for /n and null terminator
+	if (Q_strlen(p) > j)
+		p[j] = 0;
+
+	strcat (text, p);
+	strcat (text, "\n");
+
+	save = host_client;
+	for (j = 0, client = svs.clients; j < svs.maxclients; j++, client++)
+	{
+		if (!client->active || !client->spawned)
+			continue;
+		if (Q_strcasecmp(client->name, Cmd_Argv(1)))
+			continue;
+		host_client = client;
+		SV_ClientPrintf("%s", text);
+		break;
+	}
+	host_client = save;
+}
+
+
+/*
+==================
+Host_Color_f
+==================
+*/
+void Host_Color_f(void)
+{
+	int		top, bottom;
+	int		playercolor;
+	
+	if (Cmd_Argc() == 1)
+	{
+		Con_Printf ("\"color\" is \"%i %i\"\n", ((int)cl_color.value) >> 4, ((int)cl_color.value) & 0x0f);
+		Con_Printf ("color <0-13> [0-13]\n");
+		return;
+	}
+
+	if (Cmd_Argc() == 2)
+		top = bottom = atoi(Cmd_Argv(1));
+	else
+	{
+		top = atoi(Cmd_Argv(1));
+		bottom = atoi(Cmd_Argv(2));
+	}
+	
+	top &= 15;
+	if (top > 13)
+		top = 13;
+	bottom &= 15;
+	if (bottom > 13)
+		bottom = 13;
+	
+	playercolor = top*16 + bottom;
+
+	if (cmd_source == src_command)
+	{
+		Cvar_Set ("_cl_color", playercolor);
+		if (cls.state == ca_connected)
+			Cmd_ForwardToServer ();
+		return;
+	}
+
+	host_client->colors = playercolor;
+	host_client->edict->v.team = bottom + 1;
+
+// send notification to all clients
+	MSG_WriteByte (&sv.reliable_datagram, svc_updatecolors);
+	MSG_WriteByte (&sv.reliable_datagram, host_client - svs.clients);
+	MSG_WriteByte (&sv.reliable_datagram, host_client->colors);
+}
+
+/*
+==================
+Host_Kill_f
+==================
+*/
+void Host_Kill_f (void)
+{
+	if (cmd_source == src_command)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+
+	if (sv_player->v.health <= 0)
+	{
+		SV_ClientPrintf ("Can't suicide -- allready dead!\n");
+		return;
+	}
+	
+	pr_global_struct->time = sv.time;
+	pr_global_struct->self = EDICT_TO_PROG(sv_player);
+	PR_ExecuteProgram (pr_global_struct->ClientKill);
+}
+
+
+/*
+==================
+Host_Pause_f
+==================
+*/
+void Host_Pause_f (void)
+{
+	
+	if (cmd_source == src_command)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+	if (!pausable.value)
+		SV_ClientPrintf ("Pause not allowed.\n");
+	else
+	{
+		sv.paused ^= 1;
+
+		if (sv.paused)
+		{
+			SV_BroadcastPrintf ("%s paused the game\n", pr_strings + sv_player->v.netname);
+		}
+		else
+		{
+			SV_BroadcastPrintf ("%s unpaused the game\n",pr_strings + sv_player->v.netname);
+		}
+
+	// send notification to all clients
+		MSG_WriteByte (&sv.reliable_datagram, svc_setpause);
+		MSG_WriteByte (&sv.reliable_datagram, sv.paused);
+	}
+}
+
+//===========================================================================
+
+
+/*
+==================
+Host_PreSpawn_f
+==================
+*/
+void Host_PreSpawn_f (void)
+{
+	if (cmd_source == src_command)
+	{
+		Con_Printf ("prespawn is not valid from the console\n");
+		return;
+	}
+
+	if (host_client->spawned)
+	{
+		Con_Printf ("prespawn not valid -- allready spawned\n");
+		return;
+	}
+	
+	SZ_Write (&host_client->message, sv.signon.data, sv.signon.cursize);
+	MSG_WriteByte (&host_client->message, svc_signonnum);
+	MSG_WriteByte (&host_client->message, 2);
+	host_client->sendsignon = true;
+}
+
+
+/*
+==================
+Host_Spawn_f
+==================
+*/
+void Host_Spawn_f (void)
+{
+	int		i;
+	client_t	*client;
+	edict_t	*ent;
+
+	if (cmd_source == src_command)
+	{
+		Con_Printf ("spawn is not valid from the console\n");
+		return;
+	}
+
+	if (host_client->spawned)
+	{
+		Con_Printf ("Spawn not valid -- allready spawned\n");
+		return;
+	}
+
+// run the entrance script
+	if (sv.loadgame)
+	{	// loaded games are fully inited allready
+		// if this is the last client to be connected, unpause
+		sv.paused = false;
+	}
+	else
+	{
+		// set up the edict
+		ent = host_client->edict;
+
+		memset (&ent->v, 0, progs->entityfields * 4);
+		ent->v.colormap = NUM_FOR_EDICT(ent);
+		ent->v.team = (host_client->colors & 15) + 1;
+		ent->v.netname = PR_SetString (host_client->name);
+
+		// copy spawn parms out of the client_t
+
+		for (i=0 ; i< NUM_SPAWN_PARMS ; i++)
+			(&pr_global_struct->parm1)[i] = host_client->spawn_parms[i];
+
+		// call the spawn function
+
+		pr_global_struct->time = sv.time;
+		pr_global_struct->self = EDICT_TO_PROG(sv_player);
+		PR_ExecuteProgram (pr_global_struct->ClientConnect);
+
+		if ((Sys_FloatTime() - host_client->netconnection->connecttime) <= sv.time)
+			Sys_Printf ("%s entered the game\n", host_client->name);
+
+		PR_ExecuteProgram (pr_global_struct->PutClientInServer);	
+	}
+
+// send all current names, colors, and frag counts
+	SZ_Clear (&host_client->message);
+
+// send time of update
+	MSG_WriteByte (&host_client->message, svc_time);
+	MSG_WriteFloat (&host_client->message, sv.time);
+
+	for (i=0, client = svs.clients ; i<svs.maxclients ; i++, client++)
+	{
+		MSG_WriteByte (&host_client->message, svc_updatename);
+		MSG_WriteByte (&host_client->message, i);
+		MSG_WriteString (&host_client->message, client->name);
+		MSG_WriteByte (&host_client->message, svc_updatefrags);
+		MSG_WriteByte (&host_client->message, i);
+		MSG_WriteShort (&host_client->message, client->old_frags);
+		MSG_WriteByte (&host_client->message, svc_updatecolors);
+		MSG_WriteByte (&host_client->message, i);
+		MSG_WriteByte (&host_client->message, client->colors);
+	}
+	
+// send all current light styles
+	for (i=0 ; i<MAX_LIGHTSTYLES ; i++)
+	{
+		MSG_WriteByte (&host_client->message, svc_lightstyle);
+		MSG_WriteByte (&host_client->message, (char)i);
+		MSG_WriteString (&host_client->message, sv.lightstyles[i]);
+	}
+
+//
+// send some stats
+//
+	MSG_WriteByte (&host_client->message, svc_updatestat);
+	MSG_WriteByte (&host_client->message, STAT_TOTALSECRETS);
+	MSG_WriteLong (&host_client->message, pr_global_struct->total_secrets);
+
+	MSG_WriteByte (&host_client->message, svc_updatestat);
+	MSG_WriteByte (&host_client->message, STAT_TOTALMONSTERS);
+	MSG_WriteLong (&host_client->message, pr_global_struct->total_monsters);
+
+	MSG_WriteByte (&host_client->message, svc_updatestat);
+	MSG_WriteByte (&host_client->message, STAT_SECRETS);
+	MSG_WriteLong (&host_client->message, pr_global_struct->found_secrets);
+
+	MSG_WriteByte (&host_client->message, svc_updatestat);
+	MSG_WriteByte (&host_client->message, STAT_MONSTERS);
+	MSG_WriteLong (&host_client->message, pr_global_struct->killed_monsters);
+
+	// send a fixangle
+	// Never send a roll angle, because savegames can catch the server
+	// in a state where it is expecting the client to correct the angle
+	// and it won't happen if the game was just loaded, so you wind up
+	// with a permanent head tilt
+	ent = EDICT_NUM( 1 + (host_client - svs.clients) );
+	MSG_WriteByte (&host_client->message, svc_setangle);
+	for (i=0 ; i < 2 ; i++)
+		MSG_WriteAngle (&host_client->message, ent->v.angles[i] );
+	MSG_WriteAngle (&host_client->message, 0 );
+
+	SV_WriteClientdataToMessage (sv_player, &host_client->message);
+
+	MSG_WriteByte (&host_client->message, svc_signonnum);
+	MSG_WriteByte (&host_client->message, 3);
+	host_client->sendsignon = true;
+}
+
+/*
+==================
+Host_Begin_f
+==================
+*/
+void Host_Begin_f (void)
+{
+	if (cmd_source == src_command)
+	{
+		Con_Printf ("begin is not valid from the console\n");
+		return;
+	}
+
+	host_client->spawned = true;
+}
+
+//===========================================================================
+
+
+/*
+==================
+Host_Kick_f
+
+Kicks a user off of the server
+==================
+*/
+void Host_Kick_f (void)
+{
+	char		*who;
+	char		*message = NULL;
+	client_t	*save;
+	int			i;
+	bool	byNumber = false;
+
+	if (cmd_source == src_command)
+	{
+		if (!sv.active)
+		{
+			Cmd_ForwardToServer ();
+			return;
+		}
+	}
+	else if (pr_global_struct->deathmatch && !host_client->privileged)
+		return;
+
+	save = host_client;
+
+	if (Cmd_Argc() > 2 && Q_strcmp(Cmd_Argv(1), "#") == 0)
+	{
+		i = Q_atof(Cmd_Argv(2)) - 1;
+		if (i < 0 || i >= svs.maxclients)
+			return;
+		if (!svs.clients[i].active)
+			return;
+		host_client = &svs.clients[i];
+		byNumber = true;
+	}
+	else
+	{
+		for (i = 0, host_client = svs.clients; i < svs.maxclients; i++, host_client++)
+		{
+			if (!host_client->active)
+				continue;
+			if (Q_strcasecmp(host_client->name, Cmd_Argv(1)) == 0)
+				break;
+		}
+	}
+
+	if (i < svs.maxclients)
+	{
+		if (cmd_source == src_command)
+			if (cls.state == ca_dedicated)
+				who = "Console";
+			else
+				who = cl_name.string;
+		else
+			who = save->name;
+
+		// can't kick yourself!
+		if (host_client == save)
+			return;
+
+		if (Cmd_Argc() > 2)
+		{
+			message = COM_Parse(Cmd_Args());
+			if (byNumber)
+			{
+				message++;							// skip the #
+				while (*message == ' ')				// skip white space
+					message++;
+				message += Q_strlen(Cmd_Argv(2));	// skip the number
+			}
+			while (*message && *message == ' ')
+				message++;
+		}
+		if (message)
+			SV_ClientPrintf ("Kicked by %s: %s\n", who, message);
+		else
+			SV_ClientPrintf ("Kicked by %s\n", who);
+		SV_DropClient (false);
+	}
+
+	host_client = save;
+}
+
+/*
+===============================================================================
+
+DEBUGGING TOOLS
+
+===============================================================================
+*/
+
+/*
+==================
+Host_Give_f
+==================
+*/
+void Host_Give_f (void)
+{
+	char	*t;
+	int		v;
+	eval_t	*val;
+
+	if (cmd_source == src_command)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+
+	if (pr_global_struct->deathmatch && !host_client->privileged)
+		return;
+
+	t = Cmd_Argv(1);
+	v = atoi (Cmd_Argv(2));
+	
+	switch (t[0])
+	{
+   case '0':
+   case '1':
+   case '2':
+   case '3':
+   case '4':
+   case '5':
+   case '6':
+   case '7':
+   case '8':
+   case '9':
+      // MED 01/04/97 added hipnotic give stuff
+      if (hipnotic)
+      {
+         if (t[0] == '6')
+         {
+            if (t[1] == 'a')
+               sv_player->v.items = (int)sv_player->v.items | HIT_PROXIMITY_GUN;
+            else
+               sv_player->v.items = (int)sv_player->v.items | IT_GRENADE_LAUNCHER;
+         }
+         else if (t[0] == '9')
+            sv_player->v.items = (int)sv_player->v.items | HIT_LASER_CANNON;
+         else if (t[0] == '0')
+            sv_player->v.items = (int)sv_player->v.items | HIT_MJOLNIR;
+         else if (t[0] >= '2')
+            sv_player->v.items = (int)sv_player->v.items | (IT_SHOTGUN << (t[0] - '2'));
+      }
+      else
+      {
+         if (t[0] >= '2')
+            sv_player->v.items = (int)sv_player->v.items | (IT_SHOTGUN << (t[0] - '2'));
+      }
+		break;
+	
+    case 's':
+		if (rogue)
+		{
+	        val = GetEdictFieldValue(sv_player, "ammo_shells1");
+		    if (val)
+			    val->_float = v;
+		}
+
+        sv_player->v.ammo_shells = v;
+        break;		
+    case 'n':
+		if (rogue)
+		{
+			val = GetEdictFieldValue(sv_player, "ammo_nails1");
+			if (val)
+			{
+				val->_float = v;
+				if (sv_player->v.weapon <= IT_LIGHTNING)
+					sv_player->v.ammo_nails = v;
+			}
+		}
+		else
+		{
+			sv_player->v.ammo_nails = v;
+		}
+        break;		
+    case 'l':
+		if (rogue)
+		{
+			val = GetEdictFieldValue(sv_player, "ammo_lava_nails");
+			if (val)
+			{
+				val->_float = v;
+				if (sv_player->v.weapon > IT_LIGHTNING)
+					sv_player->v.ammo_nails = v;
+			}
+		}
+        break;
+    case 'r':
+		if (rogue)
+		{
+			val = GetEdictFieldValue(sv_player, "ammo_rockets1");
+			if (val)
+			{
+				val->_float = v;
+				if (sv_player->v.weapon <= IT_LIGHTNING)
+					sv_player->v.ammo_rockets = v;
+			}
+		}
+		else
+		{
+			sv_player->v.ammo_rockets = v;
+		}
+        break;		
+    case 'm':
+		if (rogue)
+		{
+			val = GetEdictFieldValue(sv_player, "ammo_multi_rockets");
+			if (val)
+			{
+				val->_float = v;
+				if (sv_player->v.weapon > IT_LIGHTNING)
+					sv_player->v.ammo_rockets = v;
+			}
+		}
+        break;		
+    case 'h':
+        sv_player->v.health = v;
+        break;		
+    case 'c':
+		if (rogue)
+		{
+			val = GetEdictFieldValue(sv_player, "ammo_cells1");
+			if (val)
+			{
+				val->_float = v;
+				if (sv_player->v.weapon <= IT_LIGHTNING)
+					sv_player->v.ammo_cells = v;
+			}
+		}
+		else
+		{
+			sv_player->v.ammo_cells = v;
+		}
+        break;		
+    case 'p':
+		if (rogue)
+		{
+			val = GetEdictFieldValue(sv_player, "ammo_plasma");
+			if (val)
+			{
+				val->_float = v;
+				if (sv_player->v.weapon > IT_LIGHTNING)
+					sv_player->v.ammo_cells = v;
+			}
+		}
+        break;		
+    }
+}
+
+edict_t	*FindViewthing (void)
+{
+	int		i;
+	edict_t	*e;
+	
+	for (i=0 ; i<sv.num_edicts ; i++)
+	{
+		e = EDICT_NUM(i);
+		if ( !strcmp (pr_strings + e->v.classname, "viewthing") )
+			return e;
+	}
+	Con_Printf ("No viewthing on map\n");
+	return NULL;
+}
+
+/*
+==================
+Host_Viewmodel_f
+==================
+*/
+void Host_Viewmodel_f (void)
+{
+	edict_t	*e;
+	model_t	*m;
+
+	e = FindViewthing ();
+	if (!e)
+		return;
+
+	m = Mod_ForName (Cmd_Argv(1), false);
+	if (!m)
+	{
+		Con_Printf ("Can't load %s\n", Cmd_Argv(1));
+		return;
+	}
+	
+	e->v.frame = 0;
+	cl.model_precache[(int)e->v.modelindex] = m;
+}
+
+/*
+==================
+Host_Viewframe_f
+==================
+*/
+void Host_Viewframe_f (void)
+{
+	edict_t	*e;
+	int		f;
+	model_t	*m;
+
+	e = FindViewthing ();
+	if (!e)
+		return;
+	m = cl.model_precache[(int)e->v.modelindex];
+
+	f = atoi(Cmd_Argv(1));
+	if (f >= m->numframes)
+		f = m->numframes-1;
+
+	e->v.frame = f;		
+}
+
+
+void PrintFrameName (model_t *m, int frame)
+{
+	if (m->type != mod_alias) return;
+
+	aliashdr_t 			*hdr;
+	maliasframedesc_t	*pframedesc;
+
+	hdr = m->ah;
+
+	if (!hdr) return;
+
+	pframedesc = &hdr->frames[frame];
+
+	Con_Printf ("frame %i: %s\n", frame, pframedesc->name);
+}
+
+/*
+==================
+Host_Viewnext_f
+==================
+*/
+void Host_Viewnext_f (void)
+{
+	edict_t	*e;
+	model_t	*m;
+	
+	e = FindViewthing ();
+	if (!e)
+		return;
+	m = cl.model_precache[(int)e->v.modelindex];
+
+	e->v.frame = e->v.frame + 1;
+	if (e->v.frame >= m->numframes)
+		e->v.frame = m->numframes - 1;
+
+	PrintFrameName (m, e->v.frame);		
+}
+
+/*
+==================
+Host_Viewprev_f
+==================
+*/
+void Host_Viewprev_f (void)
+{
+	edict_t	*e;
+	model_t	*m;
+
+	e = FindViewthing ();
+	if (!e)
+		return;
+
+	m = cl.model_precache[(int)e->v.modelindex];
+
+	e->v.frame = e->v.frame - 1;
+	if (e->v.frame < 0)
+		e->v.frame = 0;
+
+	PrintFrameName (m, e->v.frame);		
+}
+
+/*
+===============================================================================
+
+DEMO LOOP CONTROL
+
+===============================================================================
+*/
+
+
+/*
+==================
+Host_Startdemos_f
+==================
+*/
+void Host_Startdemos_f (void)
+{
+	int		i, c;
+
+	if (cls.state == ca_dedicated)
+	{
+		if (!sv.active)
+			Cbuf_AddText ("map start\n");
+		return;
+	}
+
+	c = Cmd_Argc () - 1;
+
+	if (c > MAX_DEMOS)
+	{
+		Con_Printf ("Max %i demos in demoloop\n", MAX_DEMOS);
+		c = MAX_DEMOS;
+	}
+
+	Con_Printf ("%i demo(s) in loop\n", c);
+
+	for (i = 1; i < c + 1; i++)
+		strncpy (cls.demos[i - 1], Cmd_Argv (i), sizeof (cls.demos[0]) - 1);
+
+	if (!sv.active && cls.demonum != -1 && !cls.demoplayback)
+	{
+		cls.demonum = 0;
+		CL_NextDemo ();
+	}
+	else cls.demonum = -1;
+}
+
+
+/*
+==================
+Host_Demos_f
+
+Return to looping demos
+==================
+*/
+void Host_Demos_f (void)
+{
+	if (cls.state == ca_dedicated)
+		return;
+	if (cls.demonum == -1)
+		cls.demonum = 1;
+	CL_Disconnect_f ();
+	CL_NextDemo ();
+}
+
+/*
+==================
+Host_Stopdemo_f
+
+Return to looping demos
+==================
+*/
+void Host_Stopdemo_f (void)
+{
+	if (cls.state == ca_dedicated)
+		return;
+	if (!cls.demoplayback)
+		return;
+	CL_StopPlayback ();
+	CL_Disconnect ();
+}
+
+//=============================================================================
+
+/*
+==================
+Host_InitCommands
+==================
+*/
+cmd_t Host_Status_f_Cmd ("status", Host_Status_f);
+cmd_t Host_Quit_f_Cmd ("quit", Host_Quit_f);
+cmd_t Host_God_f_Cmd ("god", Host_God_f);
+cmd_t Host_Notarget_f_Cmd ("notarget", Host_Notarget_f);
+cmd_t Host_Fly_f_Cmd ("fly", Host_Fly_f);
+cmd_t Host_Map_f_Cmd ("map", Host_Map_f);
+cmd_t Host_Restart_f_Cmd ("restart", Host_Restart_f);
+cmd_t Host_Changelevel_f_Cmd ("changelevel", Host_Changelevel_f);
+//cmd_t Host_Changelevel2_f_Cmd ("changelevel2", Host_Changelevel2_f);
+cmd_t Host_Connect_f_Cmd ("connect", Host_Connect_f);
+cmd_t Host_Reconnect_f_Cmd ("reconnect", Host_Reconnect_f);
+cmd_t Host_Name_f_Cmd ("name", Host_Name_f);
+cmd_t Host_Noclip_f_Cmd ("noclip", Host_Noclip_f);
+cmd_t Host_Version_f_Cmd ("version", Host_Version_f);
+//cmd_t Host_Please_f_Cmd ("please", Host_Please_f);
+cmd_t Host_Say_f_Cmd ("say", Host_Say_f);
+cmd_t Host_Say_Team_f_Cmd ("say_team", Host_Say_Team_f);
+cmd_t Host_Tell_f_Cmd ("tell", Host_Tell_f);
+cmd_t Host_Color_f_Cmd ("color", Host_Color_f);
+cmd_t Host_Colour_f_Cmd ("colour", Host_Color_f);
+cmd_t Host_Kill_f_Cmd ("kill", Host_Kill_f);
+cmd_t Host_Pause_f_Cmd ("pause", Host_Pause_f);
+cmd_t Host_Spawn_f_Cmd ("spawn", Host_Spawn_f);
+cmd_t Host_Begin_f_Cmd ("begin", Host_Begin_f);
+cmd_t Host_PreSpawn_f_Cmd ("prespawn", Host_PreSpawn_f);
+cmd_t Host_Kick_f_Cmd ("kick", Host_Kick_f);
+cmd_t Host_Ping_f_Cmd ("ping", Host_Ping_f);
+cmd_t Host_Loadgame_f_Cmd ("load", Host_Loadgame_f);
+cmd_t Host_Savegame_f_Cmd ("save", Host_Savegame_f);
+cmd_t Host_Give_f_Cmd ("give", Host_Give_f);
+cmd_t Host_Startdemos_f_Cmd ("startdemos", Host_Startdemos_f);
+cmd_t Host_Demos_f_Cmd ("demos", Host_Demos_f);
+cmd_t Host_Stopdemo_f_Cmd ("stopdemo", Host_Stopdemo_f);
+cmd_t Host_Viewmodel_f_Cmd ("viewmodel", Host_Viewmodel_f);
+cmd_t Host_Viewframe_f_Cmd ("viewframe", Host_Viewframe_f);
+cmd_t Host_Viewnext_f_Cmd ("viewnext", Host_Viewnext_f);
+cmd_t Host_Viewprev_f_Cmd ("viewprev", Host_Viewprev_f);
+cmd_t Mod_Print_Cmd ("mcache", Mod_Print);
+
+
+void Host_InitCommands (void)
+{
+}

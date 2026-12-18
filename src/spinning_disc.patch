@@ -1,0 +1,194 @@
+--- /work_prespin/src/gl_screen.cpp	2026-11-27 18:01:59.905370444 +0000
++++ /work/src/gl_screen.cpp	2026-11-27 18:06:29.245257009 +0000
+@@ -2,6 +2,7 @@
+ 
+ // screen.c -- master for refresh, status bar, console, chat, notify, etc
+ 
++#include "SDL.h"
+ #include "quakedef.h"
+ #include "gl_quake.h"
+ #include "gl_quake.h"
+@@ -95,6 +96,7 @@
+ 
+ bool	scr_disabled_for_loading;
+ bool	scr_drawloading;
++static bool	scr_loadspin_active;	// the loading plaque is up: SCR_LoadingTick may draw
+ bool	scr_drawmapshot;
+ float	saved_viewsize = 0;
+ 
+@@ -1012,6 +1014,9 @@
+ void SCR_BeginLoadingPlaque (void)
+ {
+ 	S_StopAllSounds (true);
++	// the spinner runs for the whole load, even when the plaque is not drawn (a map command reaches
++	// here before signon and returns early below); SCR_EndLoadingPlaque ends it
++	scr_loadspin_active = !isDedicated;
+ 
+ 	if (cls.state != ca_connected) return;
+ 	if (cls.signon != SIGNONS) return;
+@@ -1044,6 +1049,7 @@
+ */
+ void SCR_EndLoadingPlaque (void)
+ {
++	scr_loadspin_active = false;
+ 	scr_disabled_for_loading = false;
+ 	Con_ClearNotify ();
+ 
+@@ -1237,6 +1243,55 @@
+ // write them out and quit.  Used by tools/run_headless.sh to verify the renderer.
+ // ---------------------------------------------------------------------------
+ extern int host_shotframes;
++/*
++==============
++SCR_LoadingTick
++
++Called from the slow loops of a level load (models, textures, lightmaps). No frame is drawn
++while a level loads, so this redraws the loading plaque with the disc turning under it, to show
++the game is busy and not frozen. Only 2D is drawn: the level is half built at this point, so
++V_RenderView must not run. Does nothing unless the loading plaque is up.
++==============
++*/
++void SCR_LoadingTick (void)
++{
++	static bool busy;
++	static double lasttime;
++	const double revolution = 2.0;		// seconds for one turn of the disc
++	double now, top;
++	qpic_t *plaque;
++	int dx, dy;
++
++	if (!scr_loadspin_active || busy || isDedicated) return;
++	if (!scr_initialized || !con_initialized || !vid_initialized) return;
++
++	now = Sys_FloatTime ();
++	if (now - lasttime < 1.0 / 30.0) return;	// about 30 frames a second
++	lasttime = now;
++	busy = true;
++
++	// keep the window alive; input stays queued until the load is over
++	SDL_PumpEvents ();
++
++	GL_BeginRendering (&glx, &gly, &glwidth, &glheight);
++	GL_Set2D ();
++
++	plaque = Draw_CachePic ("gfx/loading.lmp");
++	top = (vid.height - 48 - plaque->height) / 2;
++	Draw_Pic ((vid.width - plaque->width) / 2, (int) top, plaque);
++
++	// the disc sits under the plaque; blank its box first so the turning disc does not smear
++	dx = (vid.width - draw_disc->width) / 2;
++	dy = (int) top + plaque->height + 8;
++	GL2D_Flush ();
++	Draw_Fill (dx - 4, dy - 4, draw_disc->width + 8, draw_disc->height + 8, 0, 255);
++	Draw_PicRotated (dx + draw_disc->width / 2, dy + draw_disc->height / 2, draw_disc,
++		(float) (fmod (now / revolution, 1.0) * 2.0 * 3.14159265358979));
++
++	GL_EndRendering ();
++	busy = false;
++}
++
+ extern char host_shotname[MAX_QPATH];
+ 
+ extern int r_lightmap_uploads;
+@@ -1247,6 +1302,13 @@
+ {
+ 	if (block_drawing) return;
+ 
++	// a level is loading (signon not complete): show the plaque with the disc turning, not the console
++	if (scr_loadspin_active && cls.signon != SIGNONS)
++	{
++		SCR_LoadingTick ();
++		return;
++	}
++
+ 	// frames the console and notify text are redrawn for (was 2 + gl_triplebuffer, default 1)
+ 	vid.numpages = 3;
+ 
+--- /work_prespin/src/gl_draw.cpp	2026-11-27 18:01:59.904534814 +0000
++++ /work/src/gl_draw.cpp	2026-11-27 18:01:59.933655876 +0000
+@@ -1105,6 +1105,37 @@
+ }
+ 
+ 
++/*
++=============
++Draw_PicRotated
++
++Draw_Pic turned by angle (radians) about its centre (cx, cy)
++=============
++*/
++void Draw_PicRotated (int cx, int cy, qpic_t *pic, float angle)
++{
++	glpic_t *gl = (glpic_t *) pic->data;
++	const float cornerx[4] = {-pic->width / 2.0f, pic->width / 2.0f, pic->width / 2.0f, -pic->width / 2.0f};
++	const float cornery[4] = {-pic->height / 2.0f, -pic->height / 2.0f, pic->height / 2.0f, pic->height / 2.0f};
++	float c = cosf (angle), s = sinf (angle);
++	float x[4], y[4];
++	int i;
++
++	for (i = 0; i < 4; i++)
++	{
++		x[i] = cx + cornerx[i] * c - cornery[i] * s;
++		y[i] = cy + cornerx[i] * s + cornery[i] * c;
++	}
++	GL2D_SetTexture (gl->tex);
++	posstcolvert_t verts[] =
++	{
++		{{x[0], y[0], 0}, {gl->sl, gl->tl}, 0xffffffff},
++		{{x[1], y[1], 0}, {gl->sh, gl->tl}, 0xffffffff},
++		{{x[2], y[2], 0}, {gl->sh, gl->th}, 0xffffffff},
++		{{x[3], y[3], 0}, {gl->sl, gl->th}, 0xffffffff}
++	};
++	GL2D_AddQuad (verts);
++}
+ void Draw_Crosshair (int x, int y, int size)
+ {
+ 	// we don't know about these cvars
+--- /work_prespin/src/gl_model.cpp	2026-11-27 18:01:59.904787034 +0000
++++ /work/src/gl_model.cpp	2026-11-27 18:01:59.934269705 +0000
+@@ -207,6 +207,7 @@
+ 
+ 	// already loaded
+ 	if (!mod->needload) return mod;
++	SCR_LoadingTick ();		// keep the loading plaque turning
+ 
+ 	// load the file
+ 	// note - a 1K stack buffer will always send it through here!!!
+@@ -305,6 +306,7 @@
+ 
+ 	for (i = 0; i < m->nummiptex; i++)
+ 	{
++		SCR_LoadingTick ();
+ 		m->dataofs[i] = LittleLong(m->dataofs[i]);
+ 
+ 		if (m->dataofs[i] == -1) continue;
+--- /work_prespin/src/gl_rsurf.cpp	2026-11-27 18:01:59.905276064 +0000
++++ /work/src/gl_rsurf.cpp	2026-11-27 18:01:59.934470795 +0000
+@@ -654,6 +654,7 @@
+ 			if (surf->flags & SURF_DRAWTURB) continue;
+ 			if (surf->flags & SURF_DRAWSKY) continue;
+ 
++			SCR_LoadingTick ();
+ 			// create the lightmap
+ 			GL_CreateSurfaceLightmap (surf);
+ 
+--- /work_prespin/include/screen.h	2026-11-27 18:01:59.914498385 +0000
++++ /work/include/screen.h	2026-11-27 18:01:59.933197356 +0000
+@@ -13,6 +13,7 @@
+ 
+ void SCR_BeginLoadingPlaque (void);
+ void SCR_EndLoadingPlaque (void);
++void SCR_LoadingTick (void);
+ 
+ int SCR_ModalMessage (char *text);
+ 
+--- /work_prespin/include/draw.h	2026-11-27 18:01:59.911999767 +0000
++++ /work/include/draw.h	2026-11-27 18:01:59.933315716 +0000
+@@ -14,6 +14,7 @@
+ void Draw_DebugChar (char num);
+ void Draw_Pic (int x, int y, qpic_t *pic);
+ void Draw_Pic (int x, int y, qpic_t *pic);
++void Draw_PicRotated (int cx, int cy, qpic_t *pic, float angle);
+ void Draw_PicTranslate (int x, int y, qpic_t *pic, byte *translation);
+ void Draw_ConsoleBackground (int lines);
+ void Draw_BeginDisc (void);
