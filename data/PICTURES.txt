@@ -1,0 +1,53 @@
+mgquake picture files
+=====================
+
+Game pictures are looked up by name and can come as loose files, in a zip/pk3, or in a
+pak. The old .lmp format still works, and gfx.wad is still read as a fallback.
+
+Folders
+-------
+  gfx/    game and HUD pictures: status bar, numbers, faces, conback, conchars, disc, ...
+  menu/   menu pictures: main menu, titles, menu cursor, box frames, help pages, ...
+          A menu/ picture that is missing falls back to the same name in gfx/.
+
+Formats (inside one location: first found wins, in this order)
+-------
+  name.png    full colour, alpha supported
+  name.jpg    (or name.jpeg) full colour
+  name.bmp    full colour
+  name.tga    full colour, alpha supported
+  name.txt    plain text grid, see below
+  name.lmp    the original Quake picture format
+
+Full colour files are shown exactly as they are. Palette pictures (.lmp and .txt) get the
+same brightening as before, so they look as they always did.
+
+Search priority (same as the rest of the data)
+-----------------
+  loose file in the game folder  >  zip/pk3  >  pak  >  gfx.wad (fallback)
+A loose gfx/conback.jpg therefore beats a gfx/conback.png inside a zip.
+
+Text picture (name.txt)
+-------------------------
+  # lines starting with # are comments
+  <width> <height>
+  width * height entries, row by row: a palette index 0-255, or . for transparent
+
+gfx.wad
+-------
+Optional. Every picture in it can be a file instead; delete gfx.wad once the pictures are
+converted. If it is missing the engine prints "gfx.wad not found, pictures come from files".
+
+conchars (the console charset)
+------------------------------
+Must be 128 x 128. Use conchars.png or conchars.txt (index 0 is transparent in palette
+charsets). A loose conchars.lmp is ignored, because the wad version has no header.
+
+Converting the original data
+----------------------------
+  python3 tools/gfx_convert.py data/id1/PAK0.zip --out data/id1
+  python3 tools/gfx_convert.py data/id1/PAK0.zip --out data/id1 --format txt
+
+The converter reads gfx.wad and gfx/*.lmp and writes gfx/*.png and menu/*.png (or .txt).
+Palette colours get the engine's brightening, so the converted pictures look the same
+in game. Index 255 (conchars: 0) becomes transparent. Only the Python standard library is used.
